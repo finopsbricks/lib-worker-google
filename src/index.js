@@ -14,6 +14,7 @@ export {
   fetchSheetMeta,
   appendRows,
   updateRow,
+  batchUpdateRows,
   findRow,
   ensureSheets,
   ensureTab,

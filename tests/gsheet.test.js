@@ -27,6 +27,10 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // fetchSheet memoizes by (spreadsheet_id, range) for FETCH_CACHE_TTL_MS;
+  // clear between tests so sequential tests with the same args don't reuse
+  // a prior test's mocked promise.
+  gsheet._clearFetchCache();
 });
 
 describe('normaliseHeader', () => {

@@ -9,7 +9,7 @@
  * This module handles only the sync algorithm.
  */
 
-import { fetchSheetRows, appendRows, updateRow, ensureSheets } from './gsheet.js';
+import { fetchSheetRows, appendRows, updateRow, batchUpdateRows, ensureSheets } from './gsheet.js';
 
 /**
  * Sync an array of data rows to a Google Sheet tab.
@@ -34,8 +34,12 @@ export async function syncRows(spreadsheet_id, tab_name, rows, definition) {
   const sheet_rows = await fetchSheetRows(spreadsheet_id, tab_name);
   const sheet_by_key = new Map(sheet_rows.map((r) => [String(r[key_column] ?? ''), r]));
 
-  let appended = 0;
-  let updated = 0;
+  // Partition rows into appends, updates, and unchanged so we can issue
+  // at most one appendRows + one batchUpdateRows call regardless of K.
+  // Pre-batching this loop issued 1 write per changed row, blowing the
+  // 60 writes/min/user quota on syncs with K > 60.
+  const to_append = [];
+  const to_update = [];
   let unchanged = 0;
 
   for (const row of rows) {
@@ -43,23 +47,29 @@ export async function syncRows(spreadsheet_id, tab_name, rows, definition) {
     const existing = sheet_by_key.get(key_value);
 
     if (!existing) {
-      // New row — append with blank human columns
       const new_row = { ...row };
       for (const h of human_columns) {
         if (!(h in new_row)) new_row[h] = '';
       }
-      await appendRows(spreadsheet_id, tab_name, [new_row], all_headers);
-      appended++;
+      to_append.push(new_row);
     } else if (hasSystemChanges(existing, row, system_columns, key_column)) {
-      // Existing row — update system columns only
-      await updateRow(spreadsheet_id, tab_name, key_column, key_value, row);
-      updated++;
+      to_update.push({ key_value, updates: row });
     } else {
       unchanged++;
     }
   }
 
-  return { appended, updated, unchanged };
+  // Updates first, then appends — the append invalidates the tab's data
+  // cache, so running updates beforehand lets them benefit from the warm
+  // cache populated by fetchSheetRows above.
+  if (to_update.length > 0) {
+    await batchUpdateRows(spreadsheet_id, tab_name, key_column, to_update);
+  }
+  if (to_append.length > 0) {
+    await appendRows(spreadsheet_id, tab_name, to_append, all_headers);
+  }
+
+  return { appended: to_append.length, updated: to_update.length, unchanged };
 }
 
 /**
@@ -83,8 +93,11 @@ export async function syncRowsWithReadBack(spreadsheet_id, tab_name, rows, defin
   const sheet_rows = await fetchSheetRows(spreadsheet_id, tab_name);
   const sheet_by_key = new Map(sheet_rows.map((r) => [String(r[key_column] ?? ''), r]));
 
-  let appended = 0;
-  let updated = 0;
+  // Partition + collect read-backs from the pre-write sheet state.
+  // Read-back MUST come from the snapshot taken before our writes fire;
+  // fetchSheetRows above gives us exactly that snapshot.
+  const to_append = [];
+  const to_update = [];
   let unchanged = 0;
   const read_back = [];
 
@@ -93,41 +106,50 @@ export async function syncRowsWithReadBack(spreadsheet_id, tab_name, rows, defin
     const existing = sheet_by_key.get(key_value);
 
     if (!existing) {
-      // New row — append with blank human columns
       const new_row = { ...row };
       for (const h of human_columns) {
         if (!(h in new_row)) new_row[h] = '';
       }
-      await appendRows(spreadsheet_id, tab_name, [new_row], all_headers);
-      appended++;
+      to_append.push(new_row);
+      continue;
+    }
+
+    // Read back human columns from the pre-write snapshot.
+    const updates = {};
+    for (const col_def of read_back_config.columns) {
+      const sheet_val = existing[col_def.sheet_col];
+      if (sheet_val != null && String(sheet_val).trim()) {
+        const target_col = col_def.db_col || col_def.sheet_col;
+        const value = col_def.normalize
+          ? col_def.normalize(sheet_val)
+          : String(sheet_val).trim();
+        updates[target_col] = value;
+      }
+    }
+    if (Object.keys(updates).length > 0) {
+      read_back.push({ key_value, updates });
+    }
+
+    if (hasSystemChanges(existing, row, system_columns, key_column)) {
+      to_update.push({ key_value, updates: row });
     } else {
-      // Read back human columns
-      const updates = {};
-      for (const col_def of read_back_config.columns) {
-        const sheet_val = existing[col_def.sheet_col];
-        if (sheet_val != null && String(sheet_val).trim()) {
-          const target_col = col_def.db_col || col_def.sheet_col;
-          const value = col_def.normalize
-            ? col_def.normalize(sheet_val)
-            : String(sheet_val).trim();
-          updates[target_col] = value;
-        }
-      }
-
-      if (Object.keys(updates).length > 0) {
-        read_back.push({ key_value, updates });
-      }
-
-      if (hasSystemChanges(existing, row, system_columns, key_column)) {
-        await updateRow(spreadsheet_id, tab_name, key_column, key_value, row);
-        updated++;
-      } else {
-        unchanged++;
-      }
+      unchanged++;
     }
   }
 
-  return { appended, updated, unchanged, read_back };
+  if (to_update.length > 0) {
+    await batchUpdateRows(spreadsheet_id, tab_name, key_column, to_update);
+  }
+  if (to_append.length > 0) {
+    await appendRows(spreadsheet_id, tab_name, to_append, all_headers);
+  }
+
+  return {
+    appended: to_append.length,
+    updated: to_update.length,
+    unchanged,
+    read_back,
+  };
 }
 
 /**
