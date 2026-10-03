@@ -1,7 +1,7 @@
 /**
  * Google Sheets API client — read, write, and sheet management.
  *
- * Merged superset of worker-nowapps and worker-agilitas versions.
+ * Merged superset of earlier per-worker versions.
  *
  * Requires env var: GOOGLE_SERVICE_ACCOUNT_KEY (via auth.js)
  */

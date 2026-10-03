@@ -64,7 +64,3 @@ Bidirectional sync that distinguishes system-owned columns from human-edited one
 | `ensureSyncSheets(spreadsheet_id, definitions)` | Ensure sync tabs exist |
 | `hasSystemChanges(row, definition)` | Detect whether system-owned columns changed |
 | `formatDateForSheet(value)` | Format a date for Sheets cell display |
-
-## See Also
-
-- FDE Handbook → `step-patterns/capabilities/google-sheets-integration.md` for usage patterns
