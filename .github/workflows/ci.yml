@@ -1,0 +1,10 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ci:
+    uses: alexjv89/workflows/.github/workflows/node-package-ci.yml@v1
